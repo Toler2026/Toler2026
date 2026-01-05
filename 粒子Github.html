@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black">
+    <meta name="format-detection" content="telephone=no">
+    <title>指尖魔法-我爱你</title>
+    <style>
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            background-color: #000; 
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif; 
+            touch-action: none; /* 禁用触摸默认行为 */
+        }
+        /* 画布层 */
+        #canvas-container { 
+            width: 100vw; 
+            height: 100vh; 
+            position: absolute; 
+            z-index: 1; 
+        }
+        /* 隐藏摄像头 */
+        #webcam { 
+            position: absolute; 
+            opacity: 0; 
+            pointer-events: none; 
+            width: 1px;
+            height: 1px;
+        }
+        /* UI */
+        #ui-layer {
+            position: absolute; 
+            top: 0; 
+            left: 0; 
+            width: 100%; 
+            height: 100%;
+            pointer-events: none; 
+            z-index: 10;
+            display: flex; 
+            flex-direction: column; 
+            justify-content: center; 
+            align-items: center;
+        }
+        #loading {
+            color: rgba(255, 255, 255, 0.8); 
+            font-size: 14px; 
+            letter-spacing: 3px;
+            text-shadow: 0 0 10px rgba(255,255,255,0.3); 
+            transition: opacity 0.5s;
+        }
+        #permission-tip {
+            color: rgba(255, 255, 255, 0.9);
+            font-size: 16px;
+            margin-top: 20px;
+            text-align: center;
+            padding: 0 20px;
+            display: none;
+        }
+        /* 全屏按钮适配iOS */
+        .control-btn { 
+            position: fixed; 
+            top: 20px; 
+            right: 20px;
+            background: rgba(10, 10, 10, 0.6); 
+            border: 1px solid rgba(212, 175, 55, 0.4); 
+            color: #d4af37; 
+            width: 120px; 
+            padding: 8px 0; 
+            border-radius: 8px; 
+            font-family: -apple-system, sans-serif; 
+            font-size: 15px; 
+            font-weight: 600; 
+            cursor: pointer; 
+            backdrop-filter: blur(5px); 
+            -webkit-backdrop-filter: blur(5px); /* iOS 兼容 */
+            transition: all 0.3s ease; 
+            touch-action: manipulation; /* 快速点击 */
+            -webkit-tap-highlight-color: transparent; /* 移除点击高亮 */
+            z-index: 100;
+        }
+        .control-btn:hover { 
+            background: rgba(212, 175, 55, 0.2); 
+            border-color: rgba(212, 175, 55, 0.8); 
+            color: #fff; 
+            transform: scale(1.05); 
+        }
+        .control-btn:active { 
+            transform: scale(0.95); 
+        }
+        /* 适配刘海屏 */
+        @supports (padding-top: env(safe-area-inset-top)) {
+            .control-btn {
+                top: env(safe-area-inset-top) + 20px;
+                right: env(safe-area-inset-right) + 20px;
+            }
+            #loading {
+                margin-bottom: env(safe-area-inset-bottom) + 20px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div id="ui-layer">
+        <div id="loading">✨ MAGIC LOADING...</div>
+        <div id="permission-tip">请允许摄像头权限以体验魔法效果<br/>请在设置 > 隐私 > 相机 中开启权限</div>
+    </div>
+    <div id="canvas-container">
+        <button id="btn-fullscreen" class="control-btn">全屏体验</button>
+    </div>
+    <video id="webcam" autoplay playsinline muted></video>
+
+    <script type="module">
+        // iOS 全屏适配
+        const fsBtn = document.getElementById('btn-fullscreen');
+        fsBtn.onclick = (e) => {
+            e.stopPropagation();
+            // iOS 全屏兼容
+            if (document.fullscreenElement) {
+                if (document.exitFullscreen) {
+                    document.exitFullscreen();
+                } else if (document.webkitExitFullscreen) {
+                    document.webkitExitFullscreen();
+                }
+            } else {
+                const docEl = document.documentElement;
+                if (docEl.requestFullscreen) {
+                    docEl.requestFullscreen();
+                } else if (docEl.webkitRequestFullscreen) {
+                    docEl.webkitRequestFullscreen();
+                } else if (docEl.webkitRequestFullScreen) { // 兼容旧版iOS
+                    docEl.webkitRequestFullScreen();
+                }
+            }
+        };
+        
+        // 全屏UI逻辑 - 适配iOS
+        document.addEventListener('fullscreenchange', handleFullscreenChange);
+        document.addEventListener('webkitfullscreenchange', handleFullscreenChange); // iOS Safari 兼容
+        
+        function handleFullscreenChange() {
+            const isFs = !!document.fullscreenElement || !!document.webkitFullscreenElement;
+            fsBtn.textContent = isFs ? '取消全屏' : '全屏显示'; 
+            
+            // iOS 下隐藏无关元素（原逻辑保留，适配不存在的元素）
+            const colMedia = document.getElementById('col-media');
+            const btnImport = document.getElementById('btn-import');
+            const btnExport = document.getElementById('btn-export');
+
+            if (colMedia) colMedia.style.display = isFs ? 'none' : 'flex';
+            if (btnImport) btnImport.style.display = 'none';
+            if (btnExport) btnExport.style.display = 'none';
+        }
+
+        // 导入Three.js（适配iOS网络环境）
+        import * as THREE from 'https://esm.sh/three@0.160.0';
+        import { FontLoader } from 'https://esm.sh/three@0.160.0/examples/jsm/loaders/FontLoader.js';
+        import { TextGeometry } from 'https://esm.sh/three@0.160.0/examples/jsm/geometries/TextGeometry.js';
+        import { MeshSurfaceSampler } from 'https://esm.sh/three@0.160.0/examples/jsm/math/MeshSurfaceSampler.js';
+        import { RoomEnvironment } from 'https://esm.sh/three@0.160.0/examples/jsm/environments/RoomEnvironment.js';
+        import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/+esm';
+
+        // --- 配置 ---
+        const CONFIG = {
+            particleCount: 8000, // 降低粒子数适配iOS性能
+            particleSize: 0.5,   // 调整粒子大小适配手机屏幕
+            colors: {
+                white: new THREE.Color(0xffffff),
+                red: new THREE.Color(0xff0044),
+                dim: new THREE.Color(0x444444)
+            }
+        };
+
+        // --- 变量 ---
+        let scene, camera, renderer, particles;
+        let font;
+        let handLandmarker, webcam;
+        let balloonGroup;
+        let permissionDenied = false;
+        
+        // 粒子数据 (优化iOS内存使用)
+        const posCurrent = new Float32Array(CONFIG.particleCount * 3);
+        const colorCurrent = new Float32Array(CONFIG.particleCount * 3);
+        const posTarget = new Float32Array(CONFIG.particleCount * 3);
+        const colorTarget = new Float32Array(CONFIG.particleCount * 3);
+        
+        let currentState = 'IDLE';
+
+        // --- 初始化 ---
+        async function init() {
+            try {
+                initThree();
+                await loadFont();
+                await initMediaPipe();
+                document.getElementById('loading').style.opacity = 0;
+                animate();
+            } catch (e) {
+                console.error('初始化失败:', e);
+                document.getElementById('loading').textContent = '⚠️ 加载失败';
+                if (e.message.includes('permission')) {
+                    permissionDenied = true;
+                    document.getElementById('permission-tip').style.display = 'block';
+                }
+            }
+        }
+
+        // --- 1. 场景 (适配iOS性能) ---
+        function initThree() {
+            const container = document.getElementById('canvas-container');
+            
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x000000);
+
+            // 适配手机屏幕比例
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 0, 50);
+
+            // iOS WebGL 优化
+            renderer = new THREE.WebGLRenderer({ 
+                antialias: true, 
+                alpha: false,
+                powerPreference: 'low-power', // 适配iOS低功耗模式
+                preserveDrawingBuffer: false
+            });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // 限制像素比防止性能问题
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = 0.8; // 降低曝光适配手机屏幕
+            container.appendChild(renderer.domElement);
+
+            // 环境光反射 (优化性能)
+            const pmrem = new THREE.PMREMGenerator(renderer);
+            scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+            // 灯光 (简化)
+            const dl = new THREE.DirectionalLight(0xffffff, 1.5); // 降低亮度适配手机
+            dl.position.set(5, 10, 7);
+            scene.add(dl);
+
+            // 粒子系统
+            initParticles();
+            
+            // 气球层
+            balloonGroup = new THREE.Group();
+            scene.add(balloonGroup);
+
+            // 窗口大小适配 (iOS 旋转适配)
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+            
+            // iOS 旋转检测
+            window.addEventListener('orientationchange', () => {
+                setTimeout(() => {
+                    camera.aspect = window.innerWidth / window.innerHeight;
+                    camera.updateProjectionMatrix();
+                    renderer.setSize(window.innerWidth, window.innerHeight);
+                }, 100);
+            });
+        }
+
+        // 粒子系统优化 (iOS 性能)
+        function initParticles() {
+            const geo = new THREE.BufferGeometry();
+            
+            // 初始：全屏随机星空 (优化分布)
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                const x = (Math.random()-0.5) * 80; // 缩小范围适配手机
+                const y = (Math.random()-0.5) * 50;
+                const z = (Math.random()-0.5) * 30;
+                
+                posCurrent[i*3] = x; 
+                posCurrent[i*3+1] = y; 
+                posCurrent[i*3+2] = z;
+                
+                colorCurrent[i*3] = 0.3; 
+                colorCurrent[i*3+1] = 0.3; 
+                colorCurrent[i*3+2] = 0.3;
+
+                // 初始目标
+                posTarget[i*3] = x; 
+                posTarget[i*3+1] = y; 
+                posTarget[i*3+2] = z;
+                
+                colorTarget[i*3] = 0.3; 
+                colorTarget[i*3+1] = 0.3; 
+                colorTarget[i*3+2] = 0.3;
+            }
+
+            geo.setAttribute('position', new THREE.BufferAttribute(posCurrent, 3));
+            geo.setAttribute('color', new THREE.BufferAttribute(colorCurrent, 3));
+
+            // 优化材质适配iOS
+            const texture = new THREE.TextureLoader().load('https://threejs.org/examples/textures/sprites/spark1.png');
+            const mat = new THREE.PointsMaterial({
+                size: CONFIG.particleSize,
+                map: texture,
+                vertexColors: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                transparent: true,
+                opacity: 0.8, // 降低不透明度提升性能
+                sizeAttenuation: true
+            });
+
+            particles = new THREE.Points(geo, mat);
+            scene.add(particles);
+        }
+
+        // 字体加载 (增加超时处理)
+        async function loadFont() {
+            return new Promise((resolve, reject) => {
+                const loader = new FontLoader();
+                const timeout = setTimeout(() => reject(new Error('字体加载超时')), 10000);
+                
+                loader.load('https://threejs.org/examples/fonts/helvetiker_bold.typeface.json', f => {
+                    clearTimeout(timeout);
+                    font = f;
+                    resolve();
+                }, undefined, (err) => {
+                    clearTimeout(timeout);
+                    reject(err);
+                });
+            });
+        }
+
+        // --- 2. 核心：几何采样 ---
+        function sampleMesh(mesh, count, offsetX=0, offsetY=0, color) {
+            const sampler = new MeshSurfaceSampler(mesh).build();
+            const tempPos = new THREE.Vector3();
+            const data = [];
+            
+            for(let i=0; i<count; i++) {
+                sampler.sample(tempPos);
+                data.push({
+                    x: tempPos.x + offsetX,
+                    y: tempPos.y + offsetY,
+                    z: tempPos.z,
+                    r: color.r, g: color.g, b: color.b
+                });
+            }
+            return data;
+        }
+
+        // 布局核心：适配手机屏幕
+        function layoutLove() {
+            if(!font) return;
+            
+            // I (左边)
+            const geoI = new TextGeometry("I", { 
+                font: font, 
+                size: 7, // 缩小适配手机
+                height: 1.5, 
+                curveSegments: 3, // 降低曲线分段提升性能
+                bevelEnabled: true, 
+                bevelThickness: 0.4, 
+                bevelSize: 0.2, 
+                bevelSegments: 2 
+            });
+            geoI.center();
+            const meshI = new THREE.Mesh(geoI);
+            
+            // U (右边)
+            const geoU = new TextGeometry("U", { 
+                font: font, 
+                size: 7, 
+                height: 1.5, 
+                curveSegments: 3,
+                bevelEnabled: true, 
+                bevelThickness: 0.4, 
+                bevelSize: 0.2, 
+                bevelSegments: 2 
+            });
+            geoU.center();
+            const meshU = new THREE.Mesh(geoU);
+
+            // Heart (中间)
+            const shape = new THREE.Shape();
+            const x = 0, y = 0;
+            shape.moveTo( x + 2.5, y + 2.5 );
+            shape.bezierCurveTo( x + 2.5, y + 2.5, x + 2.0, y, x, y );
+            shape.bezierCurveTo( x - 3.0, y, x - 3.0, y + 3.5, x - 3.0, y + 3.5 );
+            shape.bezierCurveTo( x - 3.0, y + 5.5, x - 1.0, y + 7.7, x + 2.5, y + 9.5 );
+            shape.bezierCurveTo( x + 6.0, y + 7.7, x + 8.0, y + 5.5, x + 8.0, y + 3.5 );
+            shape.bezierCurveTo( x + 8.0, y + 3.5, x + 8.0, y, x + 5.0, y );
+            shape.bezierCurveTo( x + 3.5, y, x + 2.5, y + 2.5, x + 2.5, y + 2.5 );
+            
+            const geoHeart = new THREE.ExtrudeGeometry(shape, { 
+                depth: 1.5, 
+                bevelEnabled: true, 
+                bevelSegments: 2, 
+                steps: 2, 
+                bevelSize: 0.4, 
+                bevelThickness: 0.4 
+            });
+            geoHeart.center();
+            const meshHeart = new THREE.Mesh(geoHeart);
+            geoHeart.rotateZ(Math.PI);
+            meshHeart.scale.set(0.4, 0.4, 0.4); // 调整大小
+
+            // 分配粒子
+            const cI = Math.floor(CONFIG.particleCount * 0.2);
+            const cU = Math.floor(CONFIG.particleCount * 0.2);
+            const cH = CONFIG.particleCount - cI - cU;
+
+            // 采样并定位 (适配手机)
+            const ptsI = sampleMesh(meshI, cI, -10, 1, CONFIG.colors.white); // 缩小间距
+            const ptsU = sampleMesh(meshU, cU, 10, 1, CONFIG.colors.white);
+            const ptsH = sampleMesh(meshHeart, cH, -0.5, 1, CONFIG.colors.red);
+
+            // 合并到目标数组
+            const allPts = [...ptsI, ...ptsH, ...ptsU];
+            allPts.sort(() => Math.random() - 0.5);
+
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                const p = allPts[i] || allPts[0];
+                posTarget[i*3] = p.x; 
+                posTarget[i*3+1] = p.y; 
+                posTarget[i*3+2] = p.z;
+                
+                colorTarget[i*3] = p.r; 
+                colorTarget[i*3+1] = p.g; 
+                colorTarget[i*3+2] = p.b;
+            }
+        }
+
+        // 数字布局 (适配手机)
+        function layoutNumber(numStr) {
+            if(!font) return;
+            const geo = new TextGeometry(numStr, { 
+                font: font, 
+                size: 12, // 缩小适配手机
+                height: 2, 
+                curveSegments: 4, 
+                bevelEnabled: true, 
+                bevelThickness: 0.8, 
+                bevelSize: 0.4, 
+                bevelSegments: 2 
+            });
+            geo.center();
+            const mesh = new THREE.Mesh(geo);
+         
+            const pts = sampleMesh(mesh, CONFIG.particleCount, 0, 0, CONFIG.colors.white);
+            
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                posTarget[i*3] = pts[i].x; 
+                posTarget[i*3+1] = pts[i].y; 
+                posTarget[i*3+2] = pts[i].z;
+                
+                colorTarget[i*3] = pts[i].r; 
+                colorTarget[i*3+1] = pts[i].g; 
+                colorTarget[i*3+2] = pts[i].b;
+            }
+        }
+
+        // 散开 (待机)
+        function layoutScatter() {
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos((Math.random() * 2) - 1);
+                const r = 30 + Math.random() * 30; // 缩小范围
+                
+                posTarget[i*3] = r * Math.sin(phi) * Math.cos(theta);
+                posTarget[i*3+1] = r * Math.sin(phi) * Math.sin(theta);
+                posTarget[i*3+2] = r * Math.cos(phi);
+                
+                colorTarget[i*3] = 0.4; 
+                colorTarget[i*3+1] = 0.4; 
+                colorTarget[i*3+2] = 0.4;
+            }
+        }
+
+        // --- 3. 气球系统 (优化iOS性能) ---
+        function spawnBalloons() {
+            if(balloonGroup.children.length > 30) return; // 减少气球数量
+            const colors = [0xff4d4d, 0xffcccc, 0xffffff, 0xff99cc];
+            
+            for(let i=0; i<30; i++) { // 减少生成数量
+                const grp = new THREE.Group();
+                const col = colors[Math.floor(Math.random()*colors.length)];
+                
+                // 气球体 (简化几何)
+                const bGeo = new THREE.SphereGeometry(1.5, 24, 24); // 降低分段
+                bGeo.scale(1, 1.1, 1);
+                const bMat = new THREE.MeshPhysicalMaterial({
+                    color: col, 
+                    metalness: 0.1, 
+                    roughness: 0.2, 
+                    clearcoat: 0.8, // 降低清漆提升性能
+                    envMapIntensity: 1.0
+                });
+                const mesh = new THREE.Mesh(bGeo, bMat);
+                grp.add(mesh);
+
+                // 线 (简化)
+                const lineGeo = new THREE.BufferGeometry().setFromPoints([
+                    new THREE.Vector3(0,-1.5,0), 
+                    new THREE.Vector3(0,-4,0)
+                ]);
+                const line = new THREE.Line(lineGeo, new THREE.LineBasicMaterial({
+                    color:0xaaaaaa, 
+                    transparent:true, 
+                    opacity:0.5
+                }));
+                grp.add(line);
+
+                // 位置 (适配手机)
+                grp.position.set(
+                    (Math.random()-0.5)*60, 
+                    -30 - Math.random()*20, 
+                    (Math.random()-0.5)*15
+                );
+                grp.userData = { 
+                    speed: 0.08 + Math.random()*0.1, // 降低速度
+                    offset: Math.random()*100 
+                };
+                
+                balloonGroup.add(grp);
+            }
+        }
+
+        function clearBalloons() {
+            while(balloonGroup.children.length) {
+                balloonGroup.remove(balloonGroup.children[0]);
+            }
+        }
+
+        function updateBalloons() {
+            balloonGroup.children.forEach(b => {
+                b.position.y += b.userData.speed;
+                b.position.x += Math.sin(Date.now()*0.0008 + b.userData.offset) * 0.04; // 降低摆动
+                b.rotation.z = Math.sin(Date.now()*0.0015 + b.userData.offset) * 0.08;
+            });
+        }
+
+        // --- 4. 逻辑控制 ---
+        function changeState(newState) {
+            if(currentState === newState) return;
+            currentState = newState;
+
+            if(newState === 'IDLE' || newState === 'RESET') {
+                layoutScatter();
+                clearBalloons();
+            } else if(['1','2','3'].includes(newState)) {
+                layoutNumber(newState);
+                clearBalloons();
+            } else if(newState === 'LOVE') {
+                layoutLove();
+                spawnBalloons();
+            }
+        }
+
+        // --- 5. AI 识别 (适配iOS摄像头权限) ---
+        async function initMediaPipe() {
+            try {
+                const vision = await FilesetResolver.forVisionTasks(
+                    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm"
+                );
+                handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                    baseOptions: { 
+                        modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`, 
+                        delegate: "CPU" // iOS 强制使用CPU (GPU可能不兼容)
+                    },
+                    runningMode: "VIDEO", 
+                    numHands: 1,
+                    minHandDetectionConfidence: 0.5, // 降低检测阈值
+                    minHandPresenceConfidence: 0.5
+                });
+                
+                webcam = document.getElementById('webcam');
+                // iOS 摄像头权限请求
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({ 
+                        video: { 
+                            width: 480, // 降低分辨率提升性能
+                            height: 360, 
+                            facingMode: "user",
+                            frameRate: 15 // 降低帧率
+                        } 
+                    });
+                    webcam.srcObject = stream;
+                    webcam.addEventListener('loadeddata', predict);
+                } catch (err) {
+                    console.error('摄像头权限错误:', err);
+                    permissionDenied = true;
+                    document.getElementById('permission-tip').style.display = 'block';
+                    // 无摄像头时默认显示爱心效果
+                    setTimeout(() => changeState('LOVE'), 2000);
+                }
+            } catch (err) {
+                console.error('MediaPipe初始化失败:', err);
+                // 初始化失败时默认显示爱心
+                setTimeout(() => changeState('LOVE'), 2000);
+            }
+        }
+
+        let lastT = -1;
+        let frameCount = 0;
+        async function predict() {
+            // 节流处理 - 降低检测频率
+            frameCount++;
+            if (frameCount % 2 !== 0) { // 每两帧检测一次
+                requestAnimationFrame(predict);
+                return;
+            }
+            
+            if(webcam.currentTime !== lastT) {
+                lastT = webcam.currentTime;
+                if(handLandmarker && !permissionDenied) {
+                    try {
+                        const res = handLandmarker.detectForVideo(webcam, performance.now());
+                        if(res.landmarks.length > 0) processHand(res.landmarks[0]);
+                    } catch (err) {
+                        console.error('手部检测失败:', err);
+                    }
+                }
+            }
+            requestAnimationFrame(predict);
+        }
+
+        // 优化手部检测逻辑 (适配iOS触摸)
+        function processHand(lm) {
+            let count = 0;
+            // 简化检测逻辑提升性能
+            if(Math.abs(lm[4].x - lm[17].x) > Math.abs(lm[3].x - lm[17].x) + 0.03) count++;
+            [8,12,16,20].forEach(i => { 
+                if(lm[i].y < lm[i-2].y - 0.02) count++; 
+            });
+
+            // 状态映射
+            if(count === 0) changeState('RESET');
+            else if(count === 1) changeState('1');
+            else if(count === 2) changeState('2');
+            else if(count === 3) changeState('3');
+            else if(count >= 4) changeState('LOVE'); // 降低触发阈值
+        }
+
+        // --- 6. 渲染循环 (优化iOS性能) ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // 粒子插值 (降低速度提升流畅度)
+            const speed = 0.08;
+            for(let i=0; i<CONFIG.particleCount; i++) {
+                const ix = i*3, iy = i*3+1, iz = i*3+2;
+                
+                // 位置平滑移动
+                posCurrent[ix] += (posTarget[ix] - posCurrent[ix]) * speed;
+                posCurrent[iy] += (posTarget[iy] - posCurrent[iy]) * speed;
+                posCurrent[iz] += (posTarget[iz] - posCurrent[iz]) * speed;
+
+                // 颜色平滑渐变
+                colorCurrent[ix] += (colorTarget[ix] - colorCurrent[ix]) * speed;
+                colorCurrent[iy] += (colorTarget[iy] - colorCurrent[iy]) * speed;
+                colorCurrent[iz] += (colorTarget[iz] - colorCurrent[iz]) * speed;
+
+                // 优化呼吸效果
+                if(currentState !== 'RESET') {
+                    const noise = Math.sin(Date.now()*0.003 + i) * 0.015;
+                    posCurrent[ix] += noise;
+                    posCurrent[iy] += noise;
+                }
+            }
+
+            // 批量更新属性
+            particles.geometry.attributes.position.needsUpdate = true;
+            particles.geometry.attributes.color.needsUpdate = true;
+            
+            // 优化旋转逻辑
+            if(currentState === 'RESET') {
+                particles.rotation.y += 0.0008;
+            } else {
+                particles.rotation.y += (0 - particles.rotation.y) * 0.08;
+            }
+
+            updateBalloons();
+            renderer.render(scene, camera);
+        }
+
+        // 启动初始化
+        init();
+    </script>
+</body>
+</html>
